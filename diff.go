@@ -2,7 +2,9 @@ package diff
 
 import (
 	"bytes"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/sergi/go-diff/diffmatchpatch"
 )
@@ -25,7 +27,9 @@ func diff(a, b string) []diffmatchpatch.Diff {
 	return diffs
 }
 
-// CharacterDiff returns an inline diff between the two strings, using (++added++) and (~~deleted~~) markup.
+// CharacterDiff returns an inline diff using (++added++) and (~~deleted~~).
+// It leaves markers in the input unescaped. Invalid UTF-8 bytes become
+// U+FFFD, so differences between invalid bytes may disappear.
 func CharacterDiff(a, b string) string {
 	return diffsToString(diff(a, b))
 }
@@ -50,87 +54,118 @@ func diffsToString(diffs []diffmatchpatch.Diff) string {
 	return buff.String()
 }
 
-// LineDiff returns a normal linewise diff between the two given strings.
+// LineDiff shows every line of a and b, prefixed with '-' for removals,
+// '+' for additions, and a space for unchanged lines. Equal non-empty
+// inputs show all lines. LineDiff splits on '\n' and keeps any '\r'.
+// If the shared last line differs only in its final newline, LineDiff
+// shows that line as both removed and added.
 func LineDiff(a, b string) string {
 	return strings.Join(LineDiffAsLines(a, b), "\n")
 }
 
-// LineDiffAsLines returns the lines of a linewise diff between the two given strings.
+// LineDiffAsLines returns the lines of [LineDiff] without their '\n'
+// separators, keeping any '\r'. Each entry is non-empty and starts with
+// '-' for a line removed from a, '+' for a line added in b, or a space
+// for an unchanged line. Equal inputs keep all lines. A change to just
+// the final newline produces a removal and an addition for the last line.
 func LineDiffAsLines(a, b string) []string {
-	return diffsToPatchLines(diff(a, b))
-}
-
-type patchBuilder struct {
-	output        []string
-	oldLines      []string
-	newLines      []string
-	newLineBuffer bytes.Buffer
-	oldLineBuffer bytes.Buffer
-}
-
-func (b *patchBuilder) AddCharacters(text string, op diffmatchpatch.Operation) {
-	if op == diffmatchpatch.DiffInsert || op == diffmatchpatch.DiffEqual {
-		b.newLineBuffer.WriteString(text)
-	}
-	if op == diffmatchpatch.DiffDelete || op == diffmatchpatch.DiffEqual {
-		b.oldLineBuffer.WriteString(text)
-	}
-}
-func (b *patchBuilder) AddNewline(op diffmatchpatch.Operation) {
-	oldLine := b.oldLineBuffer.String()
-	newLine := b.newLineBuffer.String()
-
-	if op == diffmatchpatch.DiffEqual && (oldLine == newLine) {
-		b.FlushChunk()
-		b.output = append(b.output, " "+newLine)
-		b.oldLineBuffer.Reset()
-		b.newLineBuffer.Reset()
-	} else {
-		if op == diffmatchpatch.DiffDelete || op == diffmatchpatch.DiffEqual {
-			b.oldLines = append(b.oldLines, "-"+oldLine)
-			b.oldLineBuffer.Reset()
+	output := []string{}
+	for _, d := range lineDiffs(terminateLastLine(a), terminateLastLine(b)) {
+		if d.Text == "" {
+			continue
 		}
-		if op == diffmatchpatch.DiffInsert || op == diffmatchpatch.DiffEqual {
-			b.newLines = append(b.newLines, "+"+newLine)
-			b.newLineBuffer.Reset()
+		prefix := " "
+		switch d.Type {
+		case diffmatchpatch.DiffDelete:
+			prefix = "-"
+		case diffmatchpatch.DiffInsert:
+			prefix = "+"
 		}
-	}
-}
-func (b *patchBuilder) FlushChunk() {
-	if b.oldLines != nil {
-		b.output = append(b.output, b.oldLines...)
-		b.oldLines = nil
-	}
-	if b.newLines != nil {
-		b.output = append(b.output, b.newLines...)
-		b.newLines = nil
-	}
-}
-func (b *patchBuilder) Flush() {
-	if b.oldLineBuffer.Len() > 0 && b.newLineBuffer.Len() > 0 {
-		b.AddNewline(diffmatchpatch.DiffEqual)
-	} else if b.oldLineBuffer.Len() > 0 {
-		b.AddNewline(diffmatchpatch.DiffDelete)
-	} else if b.newLineBuffer.Len() > 0 {
-		b.AddNewline(diffmatchpatch.DiffInsert)
-	}
-	b.FlushChunk()
-}
-
-func diffsToPatchLines(diffs []diffmatchpatch.Diff) []string {
-	b := new(patchBuilder)
-	b.output = make([]string, 0, len(diffs))
-
-	for _, diff := range diffs {
-		lines := strings.Split(diff.Text, "\n")
-		for idx, line := range lines {
-			if idx > 0 {
-				b.AddNewline(diff.Type)
-			}
-			b.AddCharacters(line, diff.Type)
+		for _, line := range strings.Split(strings.TrimSuffix(d.Text, "\n"), "\n") {
+			output = append(output, prefix+line)
 		}
 	}
 
-	b.Flush()
-	return b.output
+	// Restore a final newline change, keeping deletions before insertions.
+	last := len(output) - 1
+	if last >= 0 && output[last][0] == ' ' && strings.HasSuffix(a, "\n") != strings.HasSuffix(b, "\n") {
+		line := output[last][1:]
+		i := last
+		for i > 0 && output[i-1][0] == '+' {
+			i--
+		}
+		output[last] = "+" + line
+		output = slices.Insert(output, i, "-"+line)
+	}
+	return output
+}
+
+func terminateLastLine(s string) string {
+	if s == "" || strings.HasSuffix(s, "\n") {
+		return s
+	}
+	return s + "\n"
+}
+
+// lineDiffs expects each non-empty input to end in a newline.
+func lineDiffs(a, b string) []diffmatchpatch.Diff {
+	p := 0
+	for i := 0; i < min(len(a), len(b)) && a[i] == b[i]; i++ {
+		if a[i] == '\n' {
+			p = i + 1
+		}
+	}
+	ia, ib, suf := len(a), len(b), 0
+	for ia > p && ib > p && a[ia-1] == b[ib-1] {
+		ia--
+		ib--
+		if (ia == p || a[ia-1] == '\n') && (ib == p || b[ib-1] == '\n') {
+			suf = len(a) - ia
+		}
+	}
+
+	var diffs []diffmatchpatch.Diff
+	if p > 0 {
+		diffs = append(diffs, diffmatchpatch.Diff{Type: diffmatchpatch.DiffEqual, Text: a[:p]})
+	}
+	if midA, midB := a[p:len(a)-suf], b[p:len(b)-suf]; midA != "" || midB != "" {
+		diffs = append(diffs, middleDiffs(midA, midB)...)
+	}
+	if suf > 0 {
+		diffs = append(diffs, diffmatchpatch.Diff{Type: diffmatchpatch.DiffEqual, Text: a[len(a)-suf:]})
+	}
+	return diffs
+}
+
+func middleDiffs(a, b string) []diffmatchpatch.Diff {
+	replace := []diffmatchpatch.Diff{
+		{Type: diffmatchpatch.DiffDelete, Text: a},
+		{Type: diffmatchpatch.DiffInsert, Text: b},
+	}
+	if a == "" || b == "" || !canUseLineMode(a, b) {
+		return replace
+	}
+	if strings.Count(a, "\n")+strings.Count(b, "\n") == 2 {
+		return replace // DiffBisect panics on one line vs one line.
+	}
+	dmp := diffmatchpatch.New()
+	x, y, lines := dmp.DiffLinesToChars(a, b)
+	if before, after, ok := strings.Cut(y, x); ok {
+		return dmp.DiffCharsToLines([]diffmatchpatch.Diff{
+			{Type: diffmatchpatch.DiffInsert, Text: before},
+			{Type: diffmatchpatch.DiffEqual, Text: x},
+			{Type: diffmatchpatch.DiffInsert, Text: after},
+		}, lines)
+	}
+	if before, after, ok := strings.Cut(x, y); ok {
+		return dmp.DiffCharsToLines([]diffmatchpatch.Diff{
+			{Type: diffmatchpatch.DiffDelete, Text: before},
+			{Type: diffmatchpatch.DiffEqual, Text: y},
+			{Type: diffmatchpatch.DiffDelete, Text: after},
+		}, lines)
+	}
+	deadline := time.Now().Add(dmp.DiffTimeout)
+	dmp.DiffTimeout = 0 // Disables diffHalfMatch, which ignores the deadline.
+	diffs := dmp.DiffCleanupMerge(dmp.DiffBisect(x, y, deadline))
+	return dmp.DiffCharsToLines(diffs, lines)
 }

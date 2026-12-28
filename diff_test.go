@@ -89,6 +89,13 @@ func Test_LineDiff_ReplacedTrailingPartOfLastLine(t *testing.T) {
 	o(t, "abc\ndef\nxyz", "abc\ndef\nxyzuv", " abc\n def\n-xyz\n+xyzuv")
 }
 
+func Test_LineDiff_LongLineWithManyNewlines(t *testing.T) {
+	line := strings.Repeat("x", 50_000)
+	extended := line + strings.Repeat("\n", 10_000)
+	o(t, line, extended, " "+line+strings.Repeat("\n+", 9_999))
+	o(t, extended, line, " "+line+strings.Repeat("\n-", 9_999))
+}
+
 func Test_LineDiff_LongInput(t *testing.T) {
 	o(t,
 		"line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14",
@@ -101,5 +108,80 @@ func o(t *testing.T, a, b, expected string) {
 	if actual != expected {
 		t.Logf("Actual:\n%v\n\nExpected:\n%v", actual, expected)
 		t.Errorf("Got %#v instead of expected %#v", actual, expected)
+	}
+}
+
+func Test_LineDiff_EdgeCases(t *testing.T) {
+	for _, tt := range []struct{ a, b, want string }{
+		{"abc", "abc\ndef", " abc\n+def"},
+		{"abc\ndef", "abc", " abc\n-def"},
+		{"a\n", "a\nb", " a\n+b"},
+		{"a", "a\nb\n", " a\n+b"},
+		{"a\n", "a", "-a\n+a"},
+		{"a", "a\n", "-a\n+a"},
+		{"x\na", "y\na\n", "-x\n-a\n+y\n+a"},
+		{"a\n\n", "a\n", " a\n-"},
+		{"a", "a\n\n", " a\n+"},
+		{"", "", ""},
+		{"", "a", "+a"}, {"a", "", "-a"},
+		{"", "\n", "+"}, {"\n", "\n", " "},
+		{"a\r\nb", "a\nb", "-a\r\n+a\n b"},
+		{"\xff", "\xfe", "-\xff\n+\xfe"},
+		{"café\n🎉", "cafe\n🎉", "-café\n+cafe\n 🎉"},
+		{"a\na\nb", "a\nb", " a\n-a\n b"},
+		{"x\na\ny", "p\na\nq", "-x\n+p\n a\n-y\n+q"},
+	} {
+		if got := LineDiff(tt.a, tt.b); got != tt.want {
+			t.Errorf("LineDiff(%q, %q) = %q, want %q", tt.a, tt.b, got, tt.want)
+		}
+	}
+	if got := LineDiffAsLines("", ""); got == nil || len(got) != 0 {
+		t.Errorf("expected non-nil empty slice, got %#v", got)
+	}
+}
+
+func Test_LineDiff_ManyUniqueLines(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large line-mode test")
+	}
+	var a, b, want strings.Builder
+	for i := 0; i < 300_000; i++ {
+		line := strconv.Itoa(i) + "\n"
+		a.WriteString(line)
+		switch i {
+		case 0, 55_294, 55_296, 57_342, 57_344, 299_999:
+			b.WriteString("changed " + line)
+			want.WriteString("-" + line + "+changed " + line)
+		default:
+			b.WriteString(line)
+			want.WriteString(" " + line)
+		}
+	}
+	if got := LineDiff(a.String(), b.String()); got != strings.TrimSuffix(want.String(), "\n") {
+		t.Fatal("incorrect diff across Unicode surrogate range")
+	}
+}
+
+func Test_LineDiff_TooManyLinesForLineMode(t *testing.T) {
+	if testing.Short() {
+		t.Skip("oversized line-mode test")
+	}
+	a := "same\nx\xff\n" + strings.Repeat("\n", maxLineModeLines)
+	b := "same\nx\xfe\n"
+	want := " same\n-x\xff" + strings.Repeat("\n-", maxLineModeLines) + "\n+x\xfe"
+	if got := LineDiff(a, b); got != want {
+		t.Errorf("incorrect oversized diff: starts with %.40q, length %d", got, len(got))
+	}
+}
+
+func Test_LineDiff_Containment(t *testing.T) {
+	for _, tt := range []struct{ a, b, want string }{
+		{"a\nb\nc", "x\na\nb\nc\ny", "+x\n a\n b\n c\n+y"},
+		{"b", "x\nb\ny", "+x\n b\n+y"},
+		{"foobar\nbar\nbaz\n", "bar\n", "-foobar\n bar\n-baz"},
+	} {
+		if got := LineDiff(tt.a, tt.b); got != tt.want {
+			t.Errorf("LineDiff(%q, %q) = %q, want %q", tt.a, tt.b, got, tt.want)
+		}
 	}
 }
