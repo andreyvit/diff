@@ -7,9 +7,17 @@ import (
 	"github.com/sergi/go-diff/diffmatchpatch"
 )
 
+const maxLineModeLines = 1_112_060
+
+func canUseLineMode(a, b string) bool {
+	// go-diff's line mode encodes unique lines as Unicode scalar values
+	// and panics above 1,112,060 unique lines; total lines is a cheap upper bound.
+	return strings.Count(a, "\n")+strings.Count(b, "\n")+2 <= maxLineModeLines
+}
+
 func diff(a, b string) []diffmatchpatch.Diff {
 	dmp := diffmatchpatch.New()
-	diffs := dmp.DiffMain(a, b, true)
+	diffs := dmp.DiffMain(a, b, canUseLineMode(a, b))
 	if len(diffs) > 2 {
 		diffs = dmp.DiffCleanupSemantic(diffs)
 		diffs = dmp.DiffCleanupEfficiency(diffs)
