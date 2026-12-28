@@ -10,6 +10,8 @@ if e, a := expected, actual; e != a {
 
 `-` marks expected lines, `+` marks actual lines, and a space marks unchanged lines.
 
+- For long texts, `diff.LineDiffHunks(e, a, 3)` shows changes with three lines of context.
+
 ```sh
 go get github.com/andreyvit/diff
 ```

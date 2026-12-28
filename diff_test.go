@@ -1,9 +1,12 @@
 package diff
 
 import (
+	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func Test_canUseLineMode(t *testing.T) {
@@ -182,6 +185,67 @@ func Test_LineDiff_Containment(t *testing.T) {
 	} {
 		if got := LineDiff(tt.a, tt.b); got != tt.want {
 			t.Errorf("LineDiff(%q, %q) = %q, want %q", tt.a, tt.b, got, tt.want)
+		}
+	}
+}
+
+func Test_LineDiffHunks_RepeatedRows(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large repeated-row test")
+	}
+	var rows strings.Builder
+	for i := 0; i < 10_000; i++ {
+		fmt.Fprintf(&rows, "%064d\n", i)
+	}
+	rows.WriteString(strings.Repeat("0\n", 80_000))
+	a := "v1\n" + rows.String() + "old\n"
+	b := "v2\n" + rows.String() + "new\n"
+	start := time.Now()
+	got := LineDiffHunks(a, b, 0)
+	if elapsed := time.Since(start); elapsed >= 3*time.Second {
+		t.Errorf("LineDiffHunks took %v, want under 3s", elapsed)
+	}
+	want := "@@ -1 +1 @@\n-v1\n+v2\n@@ -90002 +90002 @@\n-old\n+new"
+	if got != want {
+		t.Errorf("LineDiffHunks = %.100q, want %q", got, want)
+	}
+}
+
+func Test_LineDiffHunks_OversizedCommonSuffix(t *testing.T) {
+	if testing.Short() {
+		t.Skip("oversized common suffix test")
+	}
+	s := strings.Repeat("x\n", 556_029)
+	want := "@@ -1 +1 @@\n-a\n+b"
+	if got := LineDiffHunks("a\n"+s, "b\n"+s, 0); got != want {
+		t.Errorf("LineDiffHunks = %.100q, want %q", got, want)
+	}
+}
+
+func Test_LineDiffHunks(t *testing.T) {
+	for _, tt := range []struct {
+		a, b    string
+		context int
+		want    string
+	}{
+		{"", "", 0, ""},
+		{"a\nb", "a\nb", 2, ""},
+		{"a\nb\nc", "a\nB\nc", 0, "@@ -2 +2 @@\n-b\n+B"},
+		{"a\nb\nc", "a\nB\nc", -1, "@@ -2 +2 @@\n-b\n+B"},
+		{"a\nb\nc", "a\nB\nc", math.MaxInt, "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c"},
+		{"a\nb\nc\nd", "A\nb\nc\nD", 1, "@@ -1,4 +1,4 @@\n-a\n+A\n b\n c\n-d\n+D"},
+		{"a\nb\nc\nd\ne", "A\nb\nc\nd\nE", 1, "@@ -1,2 +1,2 @@\n-a\n+A\n b\n@@ -4,2 +4,2 @@\n d\n-e\n+E"},
+		{"", "x", 0, "@@ -0,0 +1 @@\n+x"},
+		{"", "x\ny", 0, "@@ -0,0 +1,2 @@\n+x\n+y"},
+		{"x", "", 0, "@@ -1 +0,0 @@\n-x"},
+		{"a\nb", "a\nb\nc", 0, "@@ -2,0 +3 @@\n+c"},
+		{"a\nb\nc", "x\na\nb\nC", 0, "@@ -0,0 +1 @@\n+x\n@@ -3 +4 @@\n-c\n+C"},
+		{"x\na\nb\nc", "a\nb\nC", 0, "@@ -1 +0,0 @@\n-x\n@@ -4 +3 @@\n-c\n+C"},
+		{"a\nb\nc", "a\nb", 0, "@@ -3 +2,0 @@\n-c"},
+		{"a", "a\n", 1, "@@ -1 +1 @@\n-a\n+a"},
+	} {
+		if got := LineDiffHunks(tt.a, tt.b, tt.context); got != tt.want {
+			t.Errorf("LineDiffHunks(%q, %q, %d) = %q, want %q", tt.a, tt.b, tt.context, got, tt.want)
 		}
 	}
 }

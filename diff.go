@@ -2,7 +2,9 @@ package diff
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -168,4 +170,65 @@ func middleDiffs(a, b string) []diffmatchpatch.Diff {
 	dmp.DiffTimeout = 0 // Disables diffHalfMatch, which ignores the deadline.
 	diffs := dmp.DiffCleanupMerge(dmp.DiffBisect(x, y, deadline))
 	return dmp.DiffCharsToLines(diffs, lines)
+}
+
+// LineDiffHunks returns the changed lines of [LineDiff] with up to
+// contextLines unchanged lines on each side and unified @@ hunk headers.
+// For contextLines <= 0, it shows only changes and headers. It returns
+// an empty string if and only if a == b.
+//
+// The output is for human reading. It omits file headers and markers
+// for missing final newlines.
+func LineDiffHunks(a, b string, contextLines int) string {
+	if a == b {
+		return ""
+	}
+	lines := LineDiffAsLines(a, b)
+	context := min(max(contextLines, 0), len(lines))
+	type hunk struct{ start, end int }
+	var hunks []hunk
+	for i, line := range lines {
+		if line[0] == ' ' {
+			continue
+		}
+		start, end := max(0, i-context), min(len(lines), i+1+context)
+		if n := len(hunks); n > 0 && start <= hunks[n-1].end {
+			hunks[n-1].end = end
+		} else {
+			hunks = append(hunks, hunk{start, end})
+		}
+	}
+
+	var output []string
+	oldLine, newLine, pos := 1, 1, 0
+	for _, h := range hunks {
+		// Only unchanged lines occur between hunks.
+		oldLine += h.start - pos
+		newLine += h.start - pos
+		oldStart, newStart := oldLine, newLine
+		for _, line := range lines[h.start:h.end] {
+			if line[0] != '+' {
+				oldLine++
+			}
+			if line[0] != '-' {
+				newLine++
+			}
+		}
+		header := fmt.Sprintf("@@ -%s +%s @@", formatHunkRange(oldStart, oldLine-oldStart), formatHunkRange(newStart, newLine-newStart))
+		output = append(output, header)
+		output = append(output, lines[h.start:h.end]...)
+		pos = h.end
+	}
+	return strings.Join(output, "\n")
+}
+
+func formatHunkRange(start, count int) string {
+	switch count {
+	case 0:
+		return fmt.Sprintf("%d,0", start-1)
+	case 1:
+		return strconv.Itoa(start)
+	default:
+		return fmt.Sprintf("%d,%d", start, count)
+	}
 }
