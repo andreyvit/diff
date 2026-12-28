@@ -1,0 +1,35 @@
+name: Go
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.21.x', oldstable, stable]
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - run: go test -mod=readonly ./...
+      - run: go vet -mod=readonly ./...
+      - if: matrix.go == 'stable'
+        run: |
+          unformatted="$(gofmt -l .)"
+          test -z "$unformatted"
+      - if: matrix.go == 'stable'
+        run: go mod tidy -diff
