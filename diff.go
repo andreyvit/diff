@@ -29,9 +29,12 @@ func diff(a, b string) []diffmatchpatch.Diff {
 	return diffs
 }
 
-// CharacterDiff returns an inline diff using (++added++) and (~~deleted~~).
-// It leaves markers in the input unescaped. Invalid UTF-8 bytes become
-// U+FFFD, so differences between invalid bytes may disappear.
+// CharacterDiff returns an inline diff from a to b using (++added++) and
+// (~~deleted~~) markers. For multi-line inputs, prefer [LineDiff] or
+// [LineDiffHunks].
+//
+// CharacterDiff leaves markers in the input unescaped. Invalid UTF-8 bytes
+// become U+FFFD, so differences between invalid bytes may disappear.
 func CharacterDiff(a, b string) string {
 	return diffsToString(diff(a, b))
 }
@@ -56,20 +59,27 @@ func diffsToString(diffs []diffmatchpatch.Diff) string {
 	return buff.String()
 }
 
-// LineDiff shows every line of a and b, prefixed with '-' for removals,
-// '+' for additions, and a space for unchanged lines. Equal non-empty
-// inputs show all lines. LineDiff splits on '\n' and keeps any '\r'.
-// If the shared last line differs only in its final newline, LineDiff
-// shows that line as both removed and added.
+// LineDiff formats every line of a and b, prefixed with '-' for lines removed
+// from a, '+' for lines added in b, and a space for unchanged lines. Equal
+// non-empty inputs show all lines; two empty strings return "".
+//
+// LineDiff splits on '\n', preserves raw bytes including '\r', and returns the
+// lines of [LineDiffAsLines] joined by '\n'. If the inputs differ only by a
+// final newline, LineDiff shows the last line as both removed and added.
+// For long inputs, see [LineDiffHunks]; to make whitespace or line endings
+// visible, apply [QuoteLines] to both inputs first.
 func LineDiff(a, b string) string {
 	return strings.Join(LineDiffAsLines(a, b), "\n")
 }
 
 // LineDiffAsLines returns the lines of [LineDiff] without their '\n'
-// separators, keeping any '\r'. Each entry is non-empty and starts with
-// '-' for a line removed from a, '+' for a line added in b, or a space
-// for an unchanged line. Equal inputs keep all lines. A change to just
-// the final newline produces a removal and an addition for the last line.
+// separators, preserving raw bytes including '\r'. Each entry is non-empty
+// and starts with '-' for a line removed from a, '+' for a line added in b,
+// or a space for an unchanged line.
+//
+// Equal non-empty inputs keep all lines; two empty strings return a non-nil
+// empty slice. If the inputs differ only by a final newline, LineDiffAsLines
+// produces a removal and an addition for the last line.
 func LineDiffAsLines(a, b string) []string {
 	output := []string{}
 	for _, d := range lineDiffs(terminateLastLine(a), terminateLastLine(b)) {
@@ -173,12 +183,12 @@ func middleDiffs(a, b string) []diffmatchpatch.Diff {
 }
 
 // LineDiffHunks returns the changed lines of [LineDiff] with up to
-// contextLines unchanged lines on each side and unified @@ hunk headers.
-// For contextLines <= 0, it shows only changes and headers. It returns
-// an empty string if and only if a == b.
+// contextLines unchanged lines on each side and unified @@ hunk headers,
+// merging overlapping or adjacent hunks. For contextLines <= 0, it shows
+// only changes and headers. It returns an empty string if and only if a == b.
 //
-// The output is for human reading. It omits file headers and markers
-// for missing final newlines.
+// The output is for human reading: it omits file headers and markers for
+// missing final newlines (apply [QuoteLines] to both inputs to inspect them).
 func LineDiffHunks(a, b string, contextLines int) string {
 	if a == b {
 		return ""
